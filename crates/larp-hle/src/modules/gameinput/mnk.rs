@@ -567,6 +567,11 @@ fn is_unbound(input: &str) -> bool {
 
 struct Bindings {
     enabled: bool,
+    /// `FollowPadLayout` (default 1). 0: the file names the pad buttons of the
+    /// player's own in-game layout, so keys press them as written and the
+    /// prompts name them as written, as in 0.6.3 (Kara patch; same key as
+    /// upstream PR #1084).
+    follow_pad_layout: bool,
     buttons: Vec<(u8, u32)>,
     /// Directly reachable digital buttons and triggers, before layout routing.
     bound_pad: u32,
@@ -962,6 +967,7 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool, bool), String> {
     let mut explicit_layout = false;
     let mut b = Bindings {
         enabled: true,
+        follow_pad_layout: true,
         buttons: Vec::new(),
         bound_pad: 0,
         axes: Default::default(),
@@ -999,6 +1005,10 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool, bool), String> {
         let out = out.trim();
         if out.eq_ignore_ascii_case("Enabled") {
             b.enabled = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("FollowPadLayout") || out.eq_ignore_ascii_case("follow_pad_layout") {
+            b.follow_pad_layout = flag(input).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("Sensitivity") {
@@ -1201,6 +1211,9 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool, bool), String> {
         } else if b.buttons.iter().any(|&(vk, button)| button == bit && reserved_land_key(&b, vk)) {
             b.land_literals.push(source);
         }
+    }
+    if !b.follow_pad_layout {
+        tracing::info!("bindings.ini: FollowPadLayout = 0, keys press the pad buttons as written");
     }
     Ok((b, has_actions, explicit_layout))
 }
@@ -1523,8 +1536,9 @@ pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
 fn on_foot_layout(b: &Bindings, layout: PadLayout) -> PadLayout {
     // Even a valid permutation can move a deliberate unbind onto a required
     // button. Preserve literal controls instead of losing that button.
+    // `FollowPadLayout = 0` (Kara) keeps the literal controls as well.
     const PRIMARY: u32 = A | B | X | LEFT_STICK;
-    if !b.auto_pad_layout || route_bits(layout, b.bound_pad) & PRIMARY != PRIMARY {
+    if !b.auto_pad_layout || !b.follow_pad_layout || route_bits(layout, b.bound_pad) & PRIMARY != PRIMARY {
         return PadLayout::default();
     }
     layout
@@ -2169,6 +2183,12 @@ fn eval_pad(
     gameplay_controls: GameplayControls,
 ) -> PadState {
     let in_world = ui == UiMode::None;
+    // `FollowPadLayout = 0`: press the pad buttons as written.
+    let gameplay_controls = if b.follow_pad_layout {
+        gameplay_controls
+    } else {
+        GameplayControls { layout: PadLayout::default(), ..gameplay_controls }
+    };
     // Flight axes and gear remain available during Quick Navigation. Only
     // yaw and the Space override yield to the overlay.
     let flying = in_world && seat == Seat::AircraftPilot;
@@ -2577,7 +2597,18 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
     let route_driving = in_world && driving && !radial_wheel && !quick_nav && !any_cinematic;
     let selected = if (on_foot && b.auto_pad_layout) || route_driving {
         let detected = crate::native_actions::pad_layout(seat);
-        let next = if on_foot { on_foot_layout(b, detected) } else { detected };
+        // `FollowPadLayout = 0` (Kara): the file was written for the player's own
+        // in-game layout. Following that layout as well translated the keys a
+        // second time: two prompts on different buttons (a dialogue's greet and
+        // taunt) named the same key while one of the buttons had no key at all.
+        // On foot `on_foot_layout` does the same; this covers the vehicle seats.
+        let next = if on_foot {
+            on_foot_layout(b, detected)
+        } else if b.follow_pad_layout {
+            detected
+        } else {
+            PadLayout::default()
+        };
         m.routing.select(b, seat, next, keys, held)
     } else {
         m.routing = HeldLayout::default();
@@ -5059,5 +5090,44 @@ mod tests {
             GameplayControls::default(),
         );
         assert_eq!(off_aim_x.buttons & X, X);
+    }
+
+    #[test]
+    fn follow_pad_layout_off_presses_and_names_buttons_as_written() {
+        // The game's Standard layout as 0.7.0 reads it: sprint on LS, jump on
+        // A, crouch on B.
+        let controls = GameplayControls {
+            layout: PadLayout::with_routes(&[(6, 10), (7, 6), (10, 5)]),
+            ..Default::default()
+        };
+        let press = |b: &Bindings, vk: u8| {
+            let keys = [ks(vk)];
+            eval_pad(
+                b, |key| key_held(&keys, key), &keys, Seat::None, false, false,
+                UiMode::None, PadState::default(), 0, [0.0; 2], controls,
+            )
+            .buttons
+        };
+        // AutoPadLayout = 1: since 0.7.2 a custom file turns layout following off by itself.
+        let standard = "AutoPadLayout = 1\nA = Space, Enter\nB = Ctrl, R, Backspace\nX = X\nLS = Shift\nMoveUp = W\n";
+        let follow = parse(standard).expect("parses");
+        assert!(follow.follow_pad_layout);
+        // Followed: Space (A) lands on the sprint button, X (X) on the jump button.
+        assert_eq!(press(&follow, 0x20), LEFT_STICK);
+        assert_eq!(press(&follow, b'X'), A);
+
+        let literal = parse(&format!("FollowPadLayout = 0\n{standard}")).expect("parses");
+        assert!(!literal.follow_pad_layout);
+        assert_eq!(press(&literal, 0x20), A);
+        assert_eq!(press(&literal, b'X'), X);
+        assert_eq!(press(&literal, 0xa0), LEFT_STICK);
+        assert_eq!(press(&literal, b'R'), B);
+        assert!(parse("FollowPadLayout = maybe\nMoveUp = W\n").is_err());
+        // On foot the captions follow the keys too, through upstream's on_foot_layout.
+        let detected = PadLayout::with_routes(&[(6, 10), (7, 6), (10, 5)]);
+        assert_eq!(on_foot_layout(&literal, detected), PadLayout::default());
+        assert_eq!(foot_caps(on_foot_layout(&literal, detected)), larp_game::prompts::KeyCapLayout::default());
+        // (With FollowPadLayout = 1 upstream decides: since 0.7.3 on_foot_layout keeps
+        // literal controls when a layout would leave A, B, X or LS without a key.)
     }
 }
