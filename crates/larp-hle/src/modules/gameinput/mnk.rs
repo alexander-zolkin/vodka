@@ -47,6 +47,10 @@ pub(crate) fn closing_key(vk: u8, closing: u32) -> bool {
 static FORCE_ON_FOOT_MODE: AtomicBool = AtomicBool::new(false);
 /// `F6` toggles manual cursor unlock so the player can free the mouse anytime.
 static USER_UNLOCKED: AtomicBool = AtomicBool::new(false);
+/// `F11` flips `InstantScriptTriggers` for this session (Kara patch): in
+/// detected two-trigger minigames (workouts, the safe drill) Mouse1/Mouse2
+/// press LT/RT fully at once instead of ramping.
+static INSTANT_SCRIPT_TRIGGERS_FLIP: AtomicBool = AtomicBool::new(false);
 /// True while `F10 -> Controls` is listening for the next key or Mouse1..Mouse5 click.
 static REBIND_CAPTURING: AtomicBool = AtomicBool::new(false);
 /// Captures a Mouse1..Mouse5 click (VK 1, 2, 4, 5, 6) during `REBIND_CAPTURING`.
@@ -472,6 +476,7 @@ const DEFAULT_BINDINGS_INI: &str = "\
 # Save to reload bindings while playing, or use F10 -> Controls.
 # Restart to change Enabled, NativeAim, MenuMouse or prompt icons.
 # Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
+# F11 = instant LT/RT clicks in workouts and other two-trigger minigames (InstantScriptTriggers)
 Sensitivity = 0.135
 NativeAim = 1
 AimSensitivity = 0.0015
@@ -572,6 +577,10 @@ struct Bindings {
     /// prompts name them as written, as in 0.6.3 (Kara patch; same key as
     /// upstream PR #1084).
     follow_pad_layout: bool,
+    /// `InstantScriptTriggers` (default 0). 1: in detected two-trigger
+    /// minigames the LT/RT keys and buttons press fully at once and let go at
+    /// once, for quick taps in workouts. `F11` flips it live (Kara patch).
+    instant_script_triggers: bool,
     buttons: Vec<(u8, u32)>,
     /// Directly reachable digital buttons and triggers, before layout routing.
     bound_pad: u32,
@@ -625,7 +634,7 @@ impl FlightControls {
         let occupied = |vk| {
             // F5–F10 and the sensitivity brackets run before gameplay sampling
             // or change modes. They cannot supply a reliable flight control.
-            if matches!(vk, 0x74..=0x79 | 0xDB | 0xDD) {
+            if matches!(vk, 0x74..=0x7A | 0xDB | 0xDD) {
                 return true;
             }
             [b.aircraft_yaw_left, b.aircraft_yaw_right, b.right_stick_mouse].into_iter()
@@ -968,6 +977,7 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool, bool), String> {
     let mut b = Bindings {
         enabled: true,
         follow_pad_layout: true,
+        instant_script_triggers: false,
         buttons: Vec::new(),
         bound_pad: 0,
         axes: Default::default(),
@@ -1009,6 +1019,10 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool, bool), String> {
         }
         if out.eq_ignore_ascii_case("FollowPadLayout") || out.eq_ignore_ascii_case("follow_pad_layout") {
             b.follow_pad_layout = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("InstantScriptTriggers") || out.eq_ignore_ascii_case("instant_script_triggers") {
+            b.instant_script_triggers = flag(input).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("Sensitivity") {
@@ -1848,6 +1862,11 @@ pub(crate) fn hides_cursor() -> bool {
         && (crate::mouselook::captured() || mouse().centered)
 }
 
+/// `InstantScriptTriggers`, flipped by `F11` for this session (Kara patch).
+fn instant_script_triggers(b: &Bindings) -> bool {
+    b.instant_script_triggers ^ INSTANT_SCRIPT_TRIGGERS_FLIP.load(Relaxed)
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum TriggerMode {
     #[default]
@@ -1900,7 +1919,16 @@ struct AnalogTriggers {
 }
 
 impl AnalogTriggers {
-    fn step(&mut self, now: Instant, mode: TriggerMode, held: [bool; 2], trim: [Option<i8>; 2]) {
+    /// `instant` (Kara, `InstantScriptTriggers`): in a drill the held keys
+    /// press fully at once and let go at once instead of ramping.
+    fn step(
+        &mut self,
+        now: Instant,
+        mode: TriggerMode,
+        held: [bool; 2],
+        trim: [Option<i8>; 2],
+        instant: bool,
+    ) {
         if self.mode != mode {
             self.mode = mode;
             self.pressure = [None; 2];
@@ -1930,6 +1958,9 @@ impl AnalogTriggers {
             if self.pressure[i].is_some() {
                 // Never build up a hidden mouse squeeze behind a hold.
                 self.level[i] = 0.0;
+            } else if mode == TriggerMode::Scripted && instant {
+                // Quick taps for workouts. U/O and their trims stay analog.
+                self.level[i] = if held[i] { 1.0 } else { 0.0 };
             } else if mode == TriggerMode::Scripted {
                 let rate = if held[i] { 0.8 } else { -0.6 };
                 self.level[i] = (self.level[i] + rate * dt).clamp(0.0, 1.0);
@@ -2590,7 +2621,13 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
         rs_mouse_held,
     );
     let analog = mode == TriggerMode::Scripted;
-    m.triggers.step(now, mode, [aiming, b.axes[1].iter().copied().any(&held)], mode.trim(b, held));
+    m.triggers.step(
+        now,
+        mode,
+        [aiming, b.axes[1].iter().copied().any(&held)],
+        mode.trim(b, held),
+        instant_script_triggers(b),
+    );
     let on_foot = foot_gameplay && !any_cinematic && !minigame_override && !analog;
     let mut gameplay_controls = GameplayControls::default();
     // Menus, quick navigation, F5 and physical pads retain their own icons.
@@ -2947,6 +2984,11 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
                         }
                         tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
                     }
+                    0x7A /* VK_F11 */ => {
+                        INSTANT_SCRIPT_TRIGGERS_FLIP.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
+                        let instant = load_bindings().is_some_and(|b| instant_script_triggers(&b));
+                        tracing::info!(instant, "mouse and keyboard: instant LT/RT in two-trigger minigames toggled (F11)");
+                    }
                     0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
                         let next = crate::vehicle::cycle_auto_center();
                         let _ = set_vehicle_auto_center_mode(next);
@@ -3249,7 +3291,7 @@ mod tests {
         let mut analog = AnalogTriggers::default();
         let at = Instant::now();
         let mut step = |ms, held| {
-            analog.step(at + Duration::from_millis(ms), TriggerMode::Scripted, held, [None; 2]);
+            analog.step(at + Duration::from_millis(ms), TriggerMode::Scripted, held, [None; 2], false);
             analog.level
         };
         assert_eq!(step(0, [true, true]), [0.0; 2]);
@@ -3289,7 +3331,7 @@ mod tests {
         let seat = control_seat(actual_seat, true, manual, StickContext::Idle);
         let mode = TriggerMode::select(available, actual_seat, paired, manual);
         let down = [0, 1].map(|i| b.axes[i].iter().copied().any(&held));
-        mouse.triggers.step(now, mode, down, mode.trim(b, held));
+        mouse.triggers.step(now, mode, down, mode.trim(b, held), instant_script_triggers(b));
         let mut controls = GameplayControls::default();
         if mode != TriggerMode::Scripted {
             controls.blocked_triggers = mouse.triggers.held_over;
@@ -3322,6 +3364,28 @@ mod tests {
         assert_eq!(press(62116, &[1]), [0.0, 1.0]);
         assert_eq!(press(62216, b"O"), [0.0, 0.5]);
         assert_eq!(press(62316, &[]), [0.0; 2]);
+    }
+
+    #[test]
+    fn instant_script_triggers_press_and_let_go_at_once() {
+        assert!(!parse(DEFAULT_BINDINGS_INI).unwrap().instant_script_triggers);
+        assert!(parse("InstantScriptTriggers = maybe\nMoveUp = W\n").is_err());
+        let b = parse(&format!("InstantScriptTriggers = 1\n{DEFAULT_BINDINGS_INI}")).unwrap();
+        assert!(b.instant_script_triggers);
+        let mut mouse = Mouse::default();
+        let at = Instant::now();
+        let mut press = |ms, vks: &[u8]| {
+            trigger_sample(&mut mouse, &b, at + Duration::from_millis(ms), true, vks)
+        };
+        assert_eq!(press(0, &[1]), [0.0, 1.0]);
+        assert_eq!(press(8, &[]), [0.0; 2]);
+        assert_eq!(press(16, &[2, 1]), [1.0; 2]);
+        assert_eq!(press(24, &[2]), [1.0, 0.0]);
+        assert_eq!(press(32, &[]), [0.0; 2]);
+        // The U/O holds and their trims stay analog.
+        assert_eq!(press(40, b"U"), [0.5, 0.0]);
+        assert_eq!(press(48, &[b'U', 1]), [0.5, 1.0]);
+        assert_eq!(press(56, &[]), [0.0; 2]);
     }
 
     #[test]
@@ -3537,9 +3601,9 @@ mod tests {
         let mut analog = AnalogTriggers::default();
         let at = Instant::now();
         let b = stock_bindings();
-        analog.step(at, TriggerMode::Scripted, [false, true], [None; 2]);
+        analog.step(at, TriggerMode::Scripted, [false, true], [None; 2], false);
         let mut press = |held: [bool; 2]| {
-            analog.step(at, TriggerMode::Off, held, [None; 2]);
+            analog.step(at, TriggerMode::Off, held, [None; 2], false);
             let foot = GameplayControls { blocked_triggers: analog.held_over, ..Default::default() };
             let pad = eval_pad(
                 &b, |vk| (vk == 2 && held[0]) || (vk == 1 && held[1]), &[], Seat::None, false, false,
@@ -4758,7 +4822,7 @@ mod tests {
 
     #[test]
     fn aircraft_requires_reachable_pitch_and_gear_keys() {
-        for key in ["F5", "F6", "F7", "F8", "F9", "F10", "LBracket", "RBracket"] {
+        for key in ["F5", "F6", "F7", "F8", "F9", "F10", "F11", "LBracket", "RBracket"] {
             for (fwd, back) in [(key, "Num2"), ("Num8", key)] {
                 let b = parse(&format!(
                     "MoveUp = W\nAircraftPitchForward = {fwd}\nAircraftPitchBack = {back}",
