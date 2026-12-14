@@ -1,3 +1,7 @@
+// kara: always the opaque-ray build of this program (larpcity/larp #3813, #486): every ray query traces all
+// geometry as opaque (RAY_FLAG_FORCE_OPAQUE set, FORCE_NON_OPAQUE cleared); queries with CULL_NON_OPAQUE are left as they are.
+#define OPAQUE_RAYS(f) (((f) & ~2u) | 1u)
+uint force_opaque(uint f) { return OPAQUE_RAYS(f); }
 // a1b20bc47e3c9597, compute: CS_RTDistantShadowTrace32_Tiled_d6296256_Wrapped, the distant shadow of
 // the directional light (pass_rt_dirshadow_dispatch), one wave of 32 lanes per group of 8 x 4 pixels.
 //
@@ -630,9 +634,9 @@ void comp_main()
                     if ((rq_tmin < rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                     {
                         uint rq_count = 0u;
-                        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                        RayQuery<OPAQUE_RAYS(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
-                        rq.TraceRayInline(sceneP, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq_ray);
+                        rq.TraceRayInline(sceneP, force_opaque(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES), 0xA0u, rq_ray);
                         while (rq.Proceed())
                         {
                             // The walk's stop: it counts its passes (v26) and ends the lane with nothing committed when
@@ -791,9 +795,9 @@ void comp_main()
                             if ((rq_tmin < rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                             {
                                 uint rq_count = 0u;
-                                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                RayQuery<OPAQUE_RAYS(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
-                                rq.TraceRayInline(sceneQ, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq_ray);
+                                rq.TraceRayInline(sceneQ, force_opaque(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES), 0xA0u, rq_ray);
                                 while (rq.Proceed())
                                 {
                                     // The walk's stop: it counts its passes (v26) and ends the lane with nothing committed when
@@ -1216,9 +1220,9 @@ void comp_main()
                                     if ((rq_tmin < rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                     {
                                         uint rq_count = 0u;
-                                        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                        RayQuery<OPAQUE_RAYS(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
                                         RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
-                                        rq.TraceRayInline(sceneP, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq_ray);
+                                        rq.TraceRayInline(sceneP, force_opaque(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES), 0xA0u, rq_ray);
                                         while (rq.Proceed())
                                         {
                                             // The walk's stop: it counts its passes (v27) and ends the lane with nothing committed when
@@ -1373,9 +1377,9 @@ void comp_main()
                                             if ((rq_tmin < rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                                             {
                                                 uint rq_count = 0u;
-                                                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                RayQuery<OPAQUE_RAYS(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
                                                 RayDesc rq_ray = { rq_origin, rq_tmin, rq_direction, rq_tmax };
-                                                rq.TraceRayInline(sceneQ, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq_ray);
+                                                rq.TraceRayInline(sceneQ, force_opaque(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES), 0xA0u, rq_ray);
                                                 while (rq.Proceed())
                                                 {
                                                     // The walk's stop: it counts its passes (v27) and ends the lane with nothing committed when

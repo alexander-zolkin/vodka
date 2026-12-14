@@ -1,3 +1,7 @@
+// kara: always the opaque-ray build of this program (larpcity/larp #3813, #486): every ray query traces all
+// geometry as opaque (RAY_FLAG_FORCE_OPAQUE set, FORCE_NON_OPAQUE cleared); queries with CULL_NON_OPAQUE are left as they are.
+#define OPAQUE_RAYS(f) (((f) & ~2u) | 1u)
+uint force_opaque(uint f) { return OPAQUE_RAYS(f); }
 // 41d9434155880e8a, compute: RaytraceVBuffer_RayBinning_ShaderBinning_Mixed, the reflections' trace: the
 // V-buffer of traced hits (instance, primitive, barycentrics, record index) that the per-material shading
 // reads. Wave32, the console's 64-bit walk (image_bvh64_intersect_ray), three sites.
@@ -1255,8 +1259,8 @@ void comp_main()
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                            rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
+                                            RayQuery<OPAQUE_RAYS(RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
+                                            rq.TraceRayInline(scene0, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES), _800, rq_ray);
                                             while (rq.Proceed())
                                             {
                                                 // The title's stop (console 0xCEC-0xD14): a pass a candidate; at the cap (cb +0x1AC, _1008 <= the
@@ -4067,8 +4071,8 @@ void comp_main()
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
                                             RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                            RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                            rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _800, rq_ray);
+                                            RayQuery<OPAQUE_RAYS(RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
+                                            rq.TraceRayInline(scene0, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES), _800, rq_ray);
                                             while (rq.Proceed())
                                             {
                                                 // The title's stop (console 0x24AC-0x24D4): a pass a candidate; at the cap (cb +0x1AC, _1008 <= the
@@ -7786,8 +7790,8 @@ void comp_main()
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                rq.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
+                                                RayQuery<OPAQUE_RAYS(RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)> rq;
+                                                rq.TraceRayInline(scene1, force_opaque(RAY_FLAG_FORCE_NON_OPAQUE), 255u, rq_ray);
                                                 while (rq.Proceed())
                                                 {
                                                     // The title's stop (console 0x4EDC-0x4F04): a pass a candidate; at the cap (cb +0x1AC, _1008 <= the
