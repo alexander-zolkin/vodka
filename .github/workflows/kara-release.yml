@@ -5,6 +5,12 @@ name: Kara release
 # from these releases, so its Update button keeps the patches.
 
 on:
+  # A change to the CI files tries again at once.
+  push:
+    branches: [main]
+    paths:
+      - 'kara/**'
+      - '.github/workflows/kara-release.yml'
   schedule:
     - cron: '23 */3 * * *'
   workflow_dispatch:
@@ -68,14 +74,14 @@ jobs:
             echo "latest=$is_latest"
             echo "want=$want"
           } >> "$GITHUB_OUTPUT"
-      # A schedule retries a failed tag only after branch kara changes.
+      # A schedule retries a failed tag only after branch kara or these CI files change.
       - name: Did this tag already fail with this kara commit?
         id: failed
         if: github.event_name == 'schedule' && steps.pick.outputs.want == 'true'
         uses: actions/cache/restore@v4
         with:
           path: .kara-failed
-          key: kara-failed-${{ steps.pick.outputs.tag }}-${{ steps.pick.outputs.kara }}
+          key: kara-failed-${{ steps.pick.outputs.tag }}-${{ steps.pick.outputs.kara }}-${{ github.sha }}
           lookup-only: true
       - name: Decide
         id: decide
@@ -85,7 +91,7 @@ jobs:
         run: |
           build="$WANT"
           if [ "$FAILED" = true ]; then
-            echo "::notice::This tag already failed with this kara commit. Push a fixed kara or run the workflow by hand."
+            echo "::notice::This tag already failed with this kara commit and these CI files. Push a fix or run the workflow by hand."
             build=false
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
@@ -161,4 +167,4 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           path: .kara-failed
-          key: kara-failed-${{ needs.plan.outputs.tag }}-${{ needs.plan.outputs.kara }}
+          key: kara-failed-${{ needs.plan.outputs.tag }}-${{ needs.plan.outputs.kara }}-${{ github.sha }}
