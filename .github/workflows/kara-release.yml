@@ -1,0 +1,164 @@
+name: Kara release
+
+# Publishes every new skuza-oss/vodka release again, with the patches of
+# branch `kara` (kara/release.ps1). The Kara launcher takes its updates
+# from these releases, so its Update button keeps the patches.
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag such as v0.7.1 (empty = latest skuza-oss/vodka release)
+        required: false
+        default: ''
+      rebuild:
+        description: Replace the release if this tag already has one
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kara-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: skuza-oss/vodka
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      kara: ${{ steps.pick.outputs.kara }}
+      latest: ${{ steps.pick.outputs.latest }}
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - name: Pick the tag
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          tag="${INPUT_TAG:-$latest}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: $tag"
+            exit 1
+          fi
+          kara=$(gh api "repos/$GITHUB_REPOSITORY/commits/kara" --jq .sha)
+          exists=false
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName > /dev/null 2>&1; then
+            exists=true
+          fi
+          want=true
+          if [ "$exists" = true ] && [ "${REBUILD:-false}" != true ]; then want=false; fi
+          is_latest=false
+          if [ "$tag" = "$latest" ]; then is_latest=true; fi
+          echo "upstream latest $latest; tag $tag; kara $kara; release exists: $exists"
+          {
+            echo "tag=$tag"
+            echo "kara=$kara"
+            echo "latest=$is_latest"
+            echo "want=$want"
+          } >> "$GITHUB_OUTPUT"
+      # A schedule retries a failed tag only after branch kara changes.
+      - name: Did this tag already fail with this kara commit?
+        id: failed
+        if: github.event_name == 'schedule' && steps.pick.outputs.want == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .kara-failed
+          key: kara-failed-${{ steps.pick.outputs.tag }}-${{ steps.pick.outputs.kara }}
+          lookup-only: true
+      - name: Decide
+        id: decide
+        env:
+          WANT: ${{ steps.pick.outputs.want }}
+          FAILED: ${{ steps.failed.outputs.cache-hit }}
+        run: |
+          build="$WANT"
+          if [ "$FAILED" = true ]; then
+            echo "::notice::This tag already failed with this kara commit. Push a fixed kara or run the workflow by hand."
+            build=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: powershell
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      KARA: ${{ needs.plan.outputs.kara }}
+    steps:
+      - name: CI scripts (main)
+        uses: actions/checkout@v4
+        with:
+          path: ci
+          persist-credentials: false
+      - name: Branch kara
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.kara }}
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build (patches, checks, tests, build-release.ps1, package)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .\ci\kara\release.ps1 -Tag $env:TAG -Kara $env:KARA -Source src -Out out
+      - name: Keep the build output and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kara-${{ needs.plan.outputs.tag }}-${{ github.run_id }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName > /dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$TAG" out/vodka-win64.zip out/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "VODKA $TAG (Kara)" \
+            --notes-file out/notes.md \
+            --target "$GITHUB_SHA" \
+            --latest="$LATEST"
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+  remember-failure:
+    needs: [plan, build]
+    if: failure() && github.event_name == 'schedule' && needs.build.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          mkdir -p .kara-failed
+          echo "${{ github.run_id }}" > .kara-failed/run.txt
+      - uses: actions/cache/save@v4
+        with:
+          path: .kara-failed
+          key: kara-failed-${{ needs.plan.outputs.tag }}-${{ needs.plan.outputs.kara }}
