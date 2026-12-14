@@ -21,7 +21,9 @@ mod history;
 mod install;
 pub use history::previous_releases;
 
-pub const REPO: &str = "skuza-oss/vodka";
+/// Kara build: releases come from Alexander's fork, where CI publishes each
+/// upstream VODKA release with Kara's patches (branch `kara`).
+pub const REPO: &str = "alexander-zolkin/vodka";
 
 /// Read the release stamp without executing the configured runtime.
 pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
@@ -58,7 +60,7 @@ impl Source {
 
     fn api(self) -> &'static str {
         match self {
-            Source::GitHub => "https://api.github.com/repos/skuza-oss/vodka/releases",
+            Source::GitHub => "https://api.github.com/repos/alexander-zolkin/vodka/releases",
             Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases",
         }
     }
