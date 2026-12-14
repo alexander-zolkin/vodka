@@ -63,9 +63,10 @@ function Invoke-Native([string]$what, [scriptblock]$command, [string]$log) {
     }
     $lines
 }
-function Git {
+# (Not "Git": PowerShell names are case-insensitive, so `git` inside would call itself.)
+function Invoke-Git {
     $gitArgs = $args
-    Invoke-Native "git $($gitArgs -join ' ')" { git -C $Source @gitArgs }
+    Invoke-Native "git $($gitArgs -join ' ')" { git.exe -C $Source @gitArgs }
 }
 
 function Get-Sha256([string]$path) {
@@ -83,37 +84,37 @@ function Get-BuildIds([string]$path) {
 
 # ---------------------------------------------------------------- 1. sources
 Step "Sources: $Upstream $Tag + kara $($Kara.Substring(0, 12))"
-$remotes = @(Git remote)
-if ($remotes -notcontains 'upstream') { Git remote add upstream "https://github.com/$Upstream.git" | Out-Null }
-Git fetch --no-tags upstream "+refs/tags/${Tag}:refs/upstream-tags/$Tag" | Out-Null
-$base = (Git rev-parse "refs/upstream-tags/$Tag^{commit}" | Select-Object -Last 1).Trim()
-Git cat-file -e "$Kara^{commit}" | Out-Null
-$mergeBase = (Git merge-base $Kara $base | Select-Object -Last 1).Trim()
-$patches = @(Git rev-list --reverse --no-merges "$mergeBase..$Kara" | Where-Object { $_ -match '^[0-9a-f]{40}$' })
+$remotes = @(Invoke-Git remote)
+if ($remotes -notcontains 'upstream') { Invoke-Git remote add upstream "https://github.com/$Upstream.git" | Out-Null }
+Invoke-Git fetch --no-tags upstream "+refs/tags/${Tag}:refs/upstream-tags/$Tag" | Out-Null
+$base = (Invoke-Git rev-parse "refs/upstream-tags/$Tag^{commit}" | Select-Object -Last 1).Trim()
+Invoke-Git cat-file -e "$Kara^{commit}" | Out-Null
+$mergeBase = (Invoke-Git merge-base $Kara $base | Select-Object -Last 1).Trim()
+$patches = @(Invoke-Git rev-list --reverse --no-merges "$mergeBase..$Kara" | Where-Object { $_ -match '^[0-9a-f]{40}$' })
 if (-not $patches.Count) { throw "Branch kara ($Kara) has no commits on top of $Tag." }
 if ($patches.Count -gt 20) { throw "Branch kara has $($patches.Count) commits over its merge base with $Tag; expected only Kara patches." }
 $patchInfo = foreach ($patch in $patches) {
-    $subject = (Git log -1 --format=%s $patch | Select-Object -Last 1).Trim()
+    $subject = (Invoke-Git log -1 --format=%s $patch | Select-Object -Last 1).Trim()
     if ($subject -notmatch '\(Kara\)$') { throw "Commit $patch '$subject' is not a Kara patch (subject must end in '(Kara)')." }
     [pscustomobject]@{ Sha = $patch; Subject = $subject }
 }
-Git -c advice.detachedHead=false checkout --force --detach $base | Out-Null
-Git clean -ffdq -e target -e launcher/node_modules | Out-Null
+Invoke-Git -c advice.detachedHead=false checkout --force --detach $base | Out-Null
+Invoke-Git clean -ffdq -e target -e launcher/node_modules | Out-Null
 foreach ($patch in $patchInfo) {
     $preference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $output = & git -C $Source cherry-pick $patch.Sha 2>&1
+    $output = & git.exe -C $Source cherry-pick $patch.Sha 2>&1
     $code = $LASTEXITCODE
     $ErrorActionPreference = $preference
     if ($code -ne 0) {
-        $conflicts = @(& git -C $Source diff --name-only --diff-filter=U)
-        & git -C $Source cherry-pick --abort 2>&1 | Out-Null
+        $conflicts = @(& git.exe -C $Source diff --name-only --diff-filter=U)
+        & git.exe -C $Source cherry-pick --abort 2>&1 | Out-Null
         $output | ForEach-Object { Write-Host "$_" }
         throw "Kara patch $($patch.Sha.Substring(0, 7)) '$($patch.Subject)' does not apply to $Tag. Conflicts: $($conflicts -join ', '). Rebase branch kara onto $Tag by hand."
     }
     Write-Host "picked $($patch.Sha.Substring(0, 7)) $($patch.Subject)"
 }
-$built = (Git rev-parse HEAD | Select-Object -Last 1).Trim()
+$built = (Invoke-Git rev-parse HEAD | Select-Object -Last 1).Trim()
 EndStep
 
 # The launcher's web UI needs the pnpm version upstream's own CI uses for this tag.
