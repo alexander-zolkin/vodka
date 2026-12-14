@@ -37,6 +37,12 @@ $identity = @{
 foreach ($name in $identity.Keys) { Set-Item -LiteralPath "Env:$name" -Value $identity[$name] }
 
 function Step([string]$text) { Write-Host "::group::$text" }
+# Job logs need a sign-in; annotations do not. Put failures there too.
+function Write-Annotation([string]$text) {
+    $message = $text.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+    if ($message.Length -gt 6000) { $message = $message.Substring($message.Length - 6000) }
+    Write-Host "::error title=Kara release::$message"
+}
 function EndStep { Write-Host '::endgroup::' }
 
 $logs = Join-Path $Out 'logs'
@@ -52,6 +58,7 @@ function Invoke-Native([string]$what, [scriptblock]$command, [string]$log) {
     if ($log) { [IO.File]::WriteAllLines((Join-Path $logs $log), [string[]]$lines) }
     if ($code -ne 0) {
         $lines | Select-Object -Last 80 | ForEach-Object { Write-Host $_ }
+        Write-Annotation ("$what failed with exit code $code. Last lines:`n" + (($lines | Select-Object -Last 40) -join "`n"))
         throw "$what failed with exit code $code."
     }
     $lines

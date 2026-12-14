@@ -128,7 +128,14 @@ jobs:
       - name: Build (patches, checks, tests, build-release.ps1, package)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .\ci\kara\release.ps1 -Tag $env:TAG -Kara $env:KARA -Source src -Out out
+        run: |
+          try {
+            .\ci\kara\release.ps1 -Tag $env:TAG -Kara $env:KARA -Source src -Out out
+          } catch {
+            $message = ($_ | Out-String).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            Write-Host "::error title=Kara release::$message"
+            exit 1
+          }
       - name: Keep the build output and logs
         if: always()
         uses: actions/upload-artifact@v4
